@@ -91,6 +91,45 @@
   </div>
 </div>
 
+<!-- AFK Presence Device Settings -->
+<div class="bg-surface-container-lowest rounded-2xl shadow-[0_20px_40px_rgba(25,28,30,0.04)] p-6 mb-8">
+  <div class="flex items-start gap-3 mb-4">
+    <div class="w-10 h-10 bg-amber-100 rounded-xl flex items-center justify-center shrink-0">
+      <span class="material-symbols-outlined text-amber-600">bedtime</span>
+    </div>
+    <div class="flex-1">
+      <h3 class="font-headline font-bold text-lg text-primary">AFK / Away Presence Device</h3>
+      <p class="text-sm text-on-surface-variant mt-0.5">Rules marked <strong>AFK</strong> only reply when this device is <strong>offline</strong>. When it's online (you're available), those replies are paused.</p>
+    </div>
+    <div id="afk-status-pill" class="text-xs font-bold px-3 py-1.5 rounded-full bg-slate-100 text-slate-500 shrink-0">…</div>
+  </div>
+  <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+    <div class="md:col-span-3">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Monitoring</label>
+      <label class="flex items-center gap-3 px-3 py-2.5 bg-surface-container-high rounded-xl cursor-pointer">
+        <div class="relative inline-flex items-center">
+          <input type="checkbox" id="afk-enabled" class="sr-only peer">
+          <div class="w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-amber-500 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all"></div>
+        </div>
+        <span class="text-xs font-semibold">Enabled</span>
+      </label>
+    </div>
+    <div class="md:col-span-5">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Device Host / IP</label>
+      <input type="text" id="afk-host" placeholder="e.g., 192.168.1.50" class="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all">
+    </div>
+    <div class="md:col-span-2">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Port</label>
+      <input type="number" id="afk-port" placeholder="80" min="1" max="65535" class="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all">
+    </div>
+    <div class="md:col-span-2">
+      <button onclick="saveAfkSettings()" id="afk-save-btn" class="w-full px-4 py-2.5 bg-primary text-white rounded-xl font-semibold hover:bg-emerald-800 active:scale-95 transition-all flex items-center justify-center gap-1.5"><span class="material-symbols-outlined text-sm">save</span> Save</button>
+    </div>
+  </div>
+  <p id="afk-feedback" class="hidden text-xs font-medium mt-3"></p>
+  <p class="text-[11px] text-on-surface-variant mt-3">💡 Reachability is checked over TCP. Point this at a device with an open port (your PC, a server, a Raspberry Pi). It refreshes every ~10s.</p>
+</div>
+
 <!-- Rules List -->
 <div id="rules-container" class="bg-surface-container-lowest rounded-2xl shadow-[0_20px_40px_rgba(25,28,30,0.04)] overflow-hidden">
   <div class="p-6 border-b border-slate-100 flex items-center justify-between">
@@ -346,6 +385,7 @@ function renderRules(rules) {
     const modeBg = r.match_mode === 'any' ? 'bg-blue-50 text-blue-700' : 'bg-emerald-50 text-emerald-700';
     const typeBg = r.rule_type === 'menu' ? 'bg-purple-50 text-purple-700' : 'bg-slate-100 text-slate-600';
     const typeLabel = r.rule_type === 'menu' ? '📋 Menu' : '💬 Simple';
+    const afkBadge = r.afk_only ? `<span class="text-[10px] font-bold uppercase bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full shrink-0">🌙 AFK</span>` : '';
     const statusDot = r.is_active ? 'bg-green-500' : 'bg-slate-300';
     const replyPreview = r.reply_text ? esc(r.reply_text).substring(0, 60) + (r.reply_text.length > 60 ? '...' : '') : '';
     const hasMedia = !!r.media_url;
@@ -363,6 +403,7 @@ function renderRules(rules) {
               <span class="w-2 h-2 rounded-full ${statusDot} shrink-0"></span>
               <span class="text-[10px] font-bold uppercase ${typeBg} px-2 py-0.5 rounded-full shrink-0">${typeLabel}</span>
               <span class="text-[10px] font-bold uppercase ${modeBg} px-2 py-0.5 rounded-full shrink-0">${modeLabel} Match</span>
+              ${afkBadge}
             </div>
             <div class="flex flex-wrap gap-1.5 mb-2">${keywords.map(k => `<span class="text-xs bg-surface-container-high text-on-surface-variant px-2 py-0.5 rounded-md font-medium">${esc(k)}</span>`).join('')}</div>
             ${replyPreview ? `<p class="text-xs text-outline truncate">💬 ${replyPreview}</p>` : ''}
@@ -445,10 +486,10 @@ async function saveRule() {
     let url, body;
     if (editingRule) {
       url = '/api/auto-replies/update';
-      body = { id: editingRule.id, name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, is_active: document.getElementById('edit-active').checked };
+      body = { id: editingRule.id, name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, afk_only: !!(editingRule && editingRule.afk_only), is_active: document.getElementById('edit-active').checked };
     } else {
       url = '/api/auto-replies/create';
-      body = { name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType };
+      body = { name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, afk_only: false };
     }
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json();
@@ -565,7 +606,68 @@ async function checkStatus() {
   } catch { document.getElementById('status-dot').className = 'w-2.5 h-2.5 rounded-full bg-red-400'; document.getElementById('status-text').textContent = 'Offline'; }
 }
 
+// ─── AFK Presence Device Settings ───────────────
+async function loadAfkSettings() {
+  try {
+    const res = await fetch('/api/settings/afk');
+    const d = await res.json();
+    if (!d.success) return;
+    document.getElementById('afk-enabled').checked = !!d.enabled;
+    document.getElementById('afk-host').value = d.host || '';
+    document.getElementById('afk-port').value = d.port || 80;
+    renderAfkStatus(d.enabled, d.online);
+  } catch (e) { /* ignore */ }
+}
+
+function renderAfkStatus(enabled, online) {
+  const pill = document.getElementById('afk-status-pill');
+  if (!enabled) {
+    pill.className = 'text-xs font-bold px-3 py-1.5 rounded-full bg-slate-100 text-slate-500 shrink-0';
+    pill.textContent = 'Monitoring off';
+  } else if (online) {
+    pill.className = 'text-xs font-bold px-3 py-1.5 rounded-full bg-green-100 text-green-700 shrink-0';
+    pill.textContent = '● Device online — AFK paused';
+  } else {
+    pill.className = 'text-xs font-bold px-3 py-1.5 rounded-full bg-amber-100 text-amber-700 shrink-0';
+    pill.textContent = '○ Device offline — AFK active';
+  }
+}
+
+async function saveAfkSettings() {
+  const btn = document.getElementById('afk-save-btn');
+  const fb = document.getElementById('afk-feedback');
+  const enabled = document.getElementById('afk-enabled').checked;
+  const host = document.getElementById('afk-host').value.trim();
+  const port = parseInt(document.getElementById('afk-port').value) || 80;
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/settings/afk/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled, host, port })
+    });
+    const d = await res.json();
+    fb.classList.remove('hidden');
+    if (d.success) {
+      fb.className = 'text-xs font-medium mt-3 text-emerald-700';
+      fb.textContent = 'Saved. Status will refresh shortly.';
+      setTimeout(loadAfkSettings, 1500);
+    } else {
+      fb.className = 'text-xs font-medium mt-3 text-error';
+      fb.textContent = d.error || 'Failed to save settings';
+    }
+  } catch (e) {
+    fb.classList.remove('hidden');
+    fb.className = 'text-xs font-medium mt-3 text-error';
+    fb.textContent = 'Network error';
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => fb.classList.add('hidden'), 4000);
+  }
+}
+
 loadRules();
+loadAfkSettings();
+setInterval(loadAfkSettings, 10000);
 checkStatus();
 setInterval(checkStatus, 10000);
 

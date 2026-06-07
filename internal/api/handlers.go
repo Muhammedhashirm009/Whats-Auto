@@ -572,6 +572,7 @@ func AutoReplyCreateHandler(w http.ResponseWriter, r *http.Request) {
 		MediaFilename string `json:"media_filename"`
 		MatchMode     string `json:"match_mode"`
 		RuleType      string `json:"rule_type"`
+		AfkOnly       bool   `json:"afk_only"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" || req.Keywords == "" {
 		w.WriteHeader(http.StatusBadRequest)
@@ -586,7 +587,7 @@ func AutoReplyCreateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, err := db.AddAutoReply(req.Name, req.Keywords, req.ReplyText, req.MediaURL, req.MediaFilename, req.MatchMode, req.RuleType)
+	id, err := db.AddAutoReply(req.Name, req.Keywords, req.ReplyText, req.MediaURL, req.MediaFilename, req.MatchMode, req.RuleType, req.AfkOnly)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
@@ -613,6 +614,7 @@ func AutoReplyUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		MediaFilename string `json:"media_filename"`
 		MatchMode     string `json:"match_mode"`
 		RuleType      string `json:"rule_type"`
+		AfkOnly       bool   `json:"afk_only"`
 		IsActive      bool   `json:"is_active"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == 0 {
@@ -621,7 +623,7 @@ func AutoReplyUpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := db.UpdateAutoReply(req.ID, req.Name, req.Keywords, req.ReplyText, req.MediaURL, req.MediaFilename, req.MatchMode, req.RuleType, req.IsActive)
+	err := db.UpdateAutoReply(req.ID, req.Name, req.Keywords, req.ReplyText, req.MediaURL, req.MediaFilename, req.MatchMode, req.RuleType, req.AfkOnly, req.IsActive)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
@@ -904,4 +906,65 @@ func ChatConversationsHandler(w http.ResponseWriter, r *http.Request) {
 		convos = []db.Conversation{}
 	}
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "conversations": convos})
+}
+
+// ─── AFK / Presence Settings Handlers ───────────────────────
+
+// AfkSettingsGetHandler returns the AFK presence-device configuration plus its
+// current live reachability status.
+func AfkSettingsGetHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	status := bot.DeviceMonitorStatus()
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success": true,
+		"enabled": status.Enabled,
+		"host":    status.Host,
+		"port":    status.Port,
+		"online":  status.Online,
+	})
+}
+
+// AfkSettingsUpdateHandler persists the AFK presence-device configuration.
+func AfkSettingsUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Host    string `json:"host"`
+		Port    int    `json:"port"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Invalid JSON"})
+		return
+	}
+
+	req.Host = strings.TrimSpace(req.Host)
+	if req.Enabled && req.Host == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Device host/IP is required when monitoring is enabled"})
+		return
+	}
+	if req.Port <= 0 || req.Port > 65535 {
+		req.Port = 80
+	}
+
+	enabledVal := "0"
+	if req.Enabled {
+		enabledVal = "1"
+	}
+
+	if err := db.SetSetting("afk_monitor_enabled", enabledVal); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+	db.SetSetting("afk_device_host", req.Host)
+	db.SetSetting("afk_device_port", strconv.Itoa(req.Port))
+
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
 }

@@ -128,6 +128,19 @@
           </label>
         </div>
       </div>
+      <!-- AFK / Offline-only Toggle -->
+      <div class="mt-3">
+        <label class="flex items-center gap-3 px-3 py-2.5 bg-amber-50 border border-amber-200 rounded-xl cursor-pointer">
+          <div class="relative inline-flex items-center">
+            <input type="checkbox" id="rule-afk" class="sr-only peer">
+            <div class="w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-amber-500 peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all"></div>
+          </div>
+          <div>
+            <span class="text-xs font-semibold text-amber-800 flex items-center gap-1"><span class="material-symbols-outlined text-sm">bedtime</span> AFK / Away reply only</span>
+            <p class="text-[10px] text-amber-700/80 mt-0.5">Only send this reply when your monitored device is offline. Configure the device on the Auto Replies page.</p>
+          </div>
+        </label>
+      </div>
     </div>
 
     <!-- ═══════ SIMPLE REPLY EDITOR ═══════ -->
@@ -366,6 +379,7 @@ async function loadExistingRule(id) {
     document.querySelector(`input[name="rule-type"][value="${rule.rule_type || 'simple'}"]`).checked = true;
     document.querySelector(`input[name="match-mode"][value="${rule.match_mode || 'all'}"]`).checked = true;
     document.getElementById('rule-active').checked = rule.is_active;
+    document.getElementById('rule-afk').checked = !!rule.afk_only;
     document.getElementById('active-section').classList.remove('hidden');
 
     if (rule.rule_type === 'menu') {
@@ -427,12 +441,13 @@ async function saveAndBack() {
 
   try {
     let url, body;
+    const afkOnly = document.getElementById('rule-afk').checked;
     if (editingRuleId) {
       url = '/api/auto-replies/update';
-      body = { id: editingRuleId, name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, is_active: document.getElementById('rule-active').checked };
+      body = { id: editingRuleId, name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, afk_only: afkOnly, is_active: document.getElementById('rule-active').checked };
     } else {
       url = '/api/auto-replies/create';
-      body = { name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType };
+      body = { name, keywords, reply_text: replyText, media_url: mediaUrl, media_filename: mediaFilename, match_mode: matchMode, rule_type: ruleType, afk_only: afkOnly };
     }
     const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json();
