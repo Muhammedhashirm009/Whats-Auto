@@ -266,6 +266,56 @@ func UpdateScheduledMessageStatus(id int, status string) error {
 	return err
 }
 
+// ScheduledMessageInfo is the full view of a scheduled message for the dashboard.
+type ScheduledMessageInfo struct {
+	ID           int    `json:"id"`
+	Recipient    string `json:"recipient"`
+	Message      string `json:"message"`
+	ScheduledFor string `json:"scheduled_for"`
+	Status       string `json:"status"`
+}
+
+// ListScheduledMessages returns recent scheduled messages (newest first).
+func ListScheduledMessages(limit int) ([]ScheduledMessageInfo, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := LocalDB.Query(
+		`SELECT id, recipient, message, scheduled_for, status FROM scheduled_messages ORDER BY scheduled_for DESC, id DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var msgs []ScheduledMessageInfo
+	for rows.Next() {
+		var m ScheduledMessageInfo
+		if err := rows.Scan(&m.ID, &m.Recipient, &m.Message, &m.ScheduledFor, &m.Status); err != nil {
+			continue
+		}
+		msgs = append(msgs, m)
+	}
+	return msgs, nil
+}
+
+// CancelScheduledMessage marks a pending scheduled message as cancelled.
+func CancelScheduledMessage(id int) error {
+	result, err := LocalDB.Exec(
+		`UPDATE scheduled_messages SET status = 'cancelled' WHERE id = ? AND status = 'pending'`,
+		id,
+	)
+	if err != nil {
+		return err
+	}
+	rows, _ := result.RowsAffected()
+	if rows == 0 {
+		return fmt.Errorf("scheduled message not found or no longer pending")
+	}
+	return nil
+}
+
 // ─── API Key Management ─────────────────────────────────────
 
 type APIKey struct {

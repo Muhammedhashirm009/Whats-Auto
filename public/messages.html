@@ -180,6 +180,18 @@
       </button>
     </form>
     <div id="schFeedback" class="hidden mt-4 px-4 py-3 rounded-xl text-sm font-medium text-center"></div>
+
+    <!-- Scheduled Queue -->
+    <div class="mt-8 border-t border-outline-variant/20 pt-6">
+      <div class="flex items-center justify-between mb-4">
+        <h4 class="text-lg font-bold font-headline text-primary flex items-center gap-2"><span class="material-symbols-outlined text-base">pending_actions</span> Scheduled Queue</h4>
+        <button onclick="loadScheduled()" class="text-xs font-semibold text-primary hover:underline flex items-center gap-1"><span class="material-symbols-outlined text-sm">refresh</span> Refresh</button>
+      </div>
+      <p class="text-[11px] text-outline mb-3">Times shown in IST. Pending messages can be cancelled before they send.</p>
+      <div id="scheduled-list" class="space-y-2">
+        <div class="text-center text-outline text-sm py-6">Loading…</div>
+      </div>
+    </div>
   </section>
 </div>
 </main>
@@ -227,5 +239,71 @@ if (openBtn) openBtn.addEventListener('click', () => {
   document.getElementById('tab-single').classList.remove('hidden');
   document.getElementById('phoneNumber').focus();
 });
+
+// ─── Scheduled Queue ───────────────────────────────────────
+function escHtml(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML; }
+
+function statusPill(status) {
+  const map = {
+    pending:    'bg-amber-100 text-amber-700',
+    processing: 'bg-blue-100 text-blue-700',
+    sent:       'bg-emerald-100 text-emerald-700',
+    failed:     'bg-red-100 text-red-700',
+    cancelled:  'bg-slate-200 text-slate-500',
+  };
+  const cls = map[status] || 'bg-slate-100 text-slate-500';
+  return `<span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${cls}">${escHtml(status)}</span>`;
+}
+
+async function loadScheduled() {
+  const container = document.getElementById('scheduled-list');
+  if (!container) return;
+  try {
+    const res = await fetch('/api/schedule/list');
+    const data = await res.json();
+    const msgs = data.messages || [];
+    if (msgs.length === 0) {
+      container.innerHTML = `<div class="text-center text-outline text-sm py-6"><span class="material-symbols-outlined text-3xl block mb-1 opacity-40">schedule</span>No scheduled messages yet.</div>`;
+      return;
+    }
+    container.innerHTML = msgs.map(m => {
+      const preview = (m.message || '').length > 70 ? m.message.substring(0, 70) + '…' : (m.message || '');
+      const cancelBtn = m.status === 'pending'
+        ? `<button onclick="cancelScheduled(${m.id})" class="text-xs font-semibold text-error hover:bg-error/10 px-2.5 py-1 rounded-lg transition-all flex items-center gap-1"><span class="material-symbols-outlined text-sm">cancel</span> Cancel</button>`
+        : '';
+      return `<div class="flex items-start justify-between gap-3 bg-surface-container-low rounded-xl px-4 py-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2 mb-1 flex-wrap">
+            <span class="font-semibold text-sm text-on-surface">${escHtml(m.recipient)}</span>
+            ${statusPill(m.status)}
+            <span class="text-[11px] text-outline flex items-center gap-1"><span class="material-symbols-outlined text-xs">schedule</span>${escHtml(m.scheduled_for)}</span>
+          </div>
+          <p class="text-xs text-on-surface-variant truncate">${escHtml(preview)}</p>
+        </div>
+        ${cancelBtn}
+      </div>`;
+    }).join('');
+  } catch (e) {
+    container.innerHTML = `<div class="text-center text-error text-sm py-6">Failed to load scheduled messages</div>`;
+  }
+}
+
+async function cancelScheduled(id) {
+  if (!confirm('Cancel this scheduled message?')) return;
+  try {
+    const res = await fetch('/api/schedule/cancel', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id })
+    });
+    const data = await res.json();
+    if (!data.success) alert('Error: ' + (data.error || 'Could not cancel'));
+  } catch (e) { alert('Network error'); }
+  loadScheduled();
+}
+
+// Reload the queue when the Schedule tab is opened, on load, and periodically.
+document.querySelector('[data-tab="schedule"]').addEventListener('click', loadScheduled);
+loadScheduled();
+setInterval(loadScheduled, 8000);
 </script>
 </body></html>

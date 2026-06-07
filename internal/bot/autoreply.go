@@ -77,6 +77,8 @@ func init() {
 				}
 			}
 			menuSessionsMu.Unlock()
+			// Drop stale once-per-day throttle entries.
+			pruneDailyReply()
 		}
 	}()
 }
@@ -197,6 +199,19 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 		menuSessionsMu.Unlock()
 	}
 
+	// Step 1b: Business-hours gate. When enabled and we're outside business
+	// hours, send the out-of-office message (at most once per contact per day)
+	// instead of running the normal keyword rules.
+	if bh := GetBusinessHours(); bh.Enabled && !withinBusinessHours(bh, db.NowIST()) {
+		if bh.Message != "" && !alreadyRepliedToday(senderKey) {
+			log.Printf("AutoReply: outside business hours — sending out-of-office to %s", senderKey)
+			if err := SendTextMessageToJID(senderJID, bh.Message); err == nil {
+				markRepliedToday(senderKey)
+			}
+		}
+		return
+	}
+
 	// Step 2: Normal keyword matching (uses pre-computed keywords)
 	autoReplyMu.RLock()
 	rules := make([]cachedRule, len(autoReplyRules))
@@ -204,6 +219,8 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 	autoReplyMu.RUnlock()
 
 	msgLower := strings.ToLower(messageText)
+
+	throttle := throttleEnabled()
 
 	for _, rule := range rules {
 		if matchRule(rule, msgLower) {
@@ -215,6 +232,13 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 				continue
 			}
 
+			// Once-per-day throttle: if enabled and we already replied to this
+			// contact today, stay silent.
+			if throttle && alreadyRepliedToday(senderKey) {
+				log.Printf("AutoReply: rule '%s' matched but %s already received a reply today — throttled", rule.Name, senderKey)
+				return
+			}
+
 			log.Printf("AutoReply: rule '%s' (type=%s, afk=%v) matched for sender %s", rule.Name, rule.RuleType, rule.AfkOnly, senderKey)
 
 			if rule.RuleType == "menu" {
@@ -222,6 +246,7 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 			} else {
 				sendSimpleReply(senderJID, rule)
 			}
+			markRepliedToday(senderKey)
 			return // First eligible match wins
 		}
 	}

@@ -78,6 +78,14 @@ func main() {
 	mux.HandleFunc("/api/settings/afk", auth.RequireAuthAPI(api.AfkSettingsGetHandler))
 	mux.HandleFunc("/api/settings/afk/update", auth.RequireAuthAPI(api.AfkSettingsUpdateHandler))
 
+	// Business hours settings — Protected by session auth
+	mux.HandleFunc("/api/settings/hours", auth.RequireAuthAPI(api.BusinessHoursGetHandler))
+	mux.HandleFunc("/api/settings/hours/update", auth.RequireAuthAPI(api.BusinessHoursUpdateHandler))
+
+	// Scheduled message management — Protected by session auth
+	mux.HandleFunc("/api/schedule/list", auth.RequireAuthAPI(api.ScheduledListHandler))
+	mux.HandleFunc("/api/schedule/cancel", auth.RequireAuthAPI(api.ScheduledCancelHandler))
+
 	// Contact & Chat endpoints — Protected by session auth
 	mux.HandleFunc("/api/contacts", auth.RequireAuthAPI(api.ContactsListHandler))
 	mux.HandleFunc("/api/contacts/save", auth.RequireAuthAPI(api.ContactsSaveHandler))

@@ -968,3 +968,118 @@ func AfkSettingsUpdateHandler(w http.ResponseWriter, r *http.Request) {
 
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
 }
+
+// ─── Scheduled Message Management Handlers ──────────────────
+
+// ScheduledListHandler returns recent scheduled messages for the dashboard.
+func ScheduledListHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	msgs, err := db.ListScheduledMessages(100)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+	if msgs == nil {
+		msgs = []db.ScheduledMessageInfo{}
+	}
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "messages": msgs})
+}
+
+// ScheduledCancelHandler cancels a pending scheduled message.
+func ScheduledCancelHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		ID int `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Valid ID is required"})
+		return
+	}
+
+	if err := db.CancelScheduledMessage(req.ID); err != nil {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+}
+
+// ─── Business Hours + Reply Throttle Settings ───────────────
+
+// BusinessHoursGetHandler returns business-hours config plus the once-per-day
+// reply-throttle flag.
+func BusinessHoursGetHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	bh := bot.GetBusinessHours()
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"enabled":  bh.Enabled,
+		"start":    bh.Start,
+		"end":      bh.End,
+		"message":  bh.Message,
+		"throttle": db.GetSetting("throttle_once_per_day", "0") == "1",
+	})
+}
+
+// BusinessHoursUpdateHandler persists business-hours config and the throttle flag.
+func BusinessHoursUpdateHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+
+	var req struct {
+		Enabled  bool   `json:"enabled"`
+		Start    string `json:"start"`
+		End      string `json:"end"`
+		Message  string `json:"message"`
+		Throttle bool   `json:"throttle"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Invalid JSON"})
+		return
+	}
+
+	req.Start = strings.TrimSpace(req.Start)
+	req.End = strings.TrimSpace(req.End)
+	if req.Enabled && req.Message == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Out-of-office message is required when business hours are enabled"})
+		return
+	}
+
+	bhEnabled := "0"
+	if req.Enabled {
+		bhEnabled = "1"
+	}
+	throttle := "0"
+	if req.Throttle {
+		throttle = "1"
+	}
+
+	if err := db.SetSetting("business_enabled", bhEnabled); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
+		return
+	}
+	if req.Start != "" {
+		db.SetSetting("business_start", req.Start)
+	}
+	if req.End != "" {
+		db.SetSetting("business_end", req.End)
+	}
+	db.SetSetting("business_message", req.Message)
+	db.SetSetting("throttle_once_per_day", throttle)
+
+	json.NewEncoder(w).Encode(map[string]interface{}{"success": true})
+}
