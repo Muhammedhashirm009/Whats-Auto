@@ -130,6 +130,60 @@
   <p class="text-[11px] text-on-surface-variant mt-3">💡 Reachability is checked over TCP. Point this at a device with an open port (your PC, a server, a Raspberry Pi). It refreshes every ~10s.</p>
 </div>
 
+<!-- Business Hours + Throttle Settings -->
+<div class="bg-surface-container-lowest rounded-2xl shadow-[0_20px_40px_rgba(25,28,30,0.04)] p-6 mb-8">
+  <div class="flex items-start gap-3 mb-4">
+    <div class="w-10 h-10 bg-primary/10 rounded-xl flex items-center justify-center shrink-0">
+      <span class="material-symbols-outlined text-primary">schedule</span>
+    </div>
+    <div class="flex-1">
+      <h3 class="font-headline font-bold text-lg text-primary">Business Hours &amp; Throttle</h3>
+      <p class="text-sm text-on-surface-variant mt-0.5">Outside business hours, incoming messages get the out-of-office reply instead of your keyword rules. All times are <strong>IST</strong>.</p>
+    </div>
+  </div>
+  <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+    <div class="md:col-span-3">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Business hours</label>
+      <label class="flex items-center gap-3 px-3 py-2.5 bg-surface-container-high rounded-xl cursor-pointer">
+        <div class="relative inline-flex items-center">
+          <input type="checkbox" id="bh-enabled" class="sr-only peer">
+          <div class="w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-primary peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all"></div>
+        </div>
+        <span class="text-xs font-semibold">Enabled</span>
+      </label>
+    </div>
+    <div class="md:col-span-2">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Open (IST)</label>
+      <input type="time" id="bh-start" class="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all">
+    </div>
+    <div class="md:col-span-2">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Close (IST)</label>
+      <input type="time" id="bh-end" class="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all">
+    </div>
+    <div class="md:col-span-5" id="bh-status-wrap">
+      <label class="block text-xs font-semibold text-on-surface mb-1.5">Status</label>
+      <div id="bh-status-pill" class="text-xs font-bold px-3 py-2.5 rounded-xl bg-slate-100 text-slate-500 text-center">…</div>
+    </div>
+  </div>
+  <div class="mt-3">
+    <label class="block text-xs font-semibold text-on-surface mb-1.5">Out-of-office message</label>
+    <textarea id="bh-message" rows="2" placeholder="Thanks for your message! We're currently closed and will reply during business hours (9 AM – 6 PM IST)." class="w-full px-4 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-primary/30 focus:border-primary transition-all resize-none"></textarea>
+  </div>
+  <div class="flex items-center justify-between mt-3 gap-3 flex-wrap">
+    <label class="flex items-center gap-3 px-3 py-2.5 bg-surface-container-high rounded-xl cursor-pointer">
+      <div class="relative inline-flex items-center">
+        <input type="checkbox" id="throttle-enabled" class="sr-only peer">
+        <div class="w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-primary peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all"></div>
+      </div>
+      <span class="text-xs font-semibold">Reply at most once per contact per day</span>
+    </label>
+    <div class="flex items-center gap-3">
+      <span id="bh-feedback" class="hidden text-xs font-medium"></span>
+      <button onclick="saveBusinessHours()" id="bh-save-btn" class="px-5 py-2.5 bg-primary text-white rounded-xl font-semibold hover:bg-emerald-800 active:scale-95 transition-all flex items-center justify-center gap-1.5"><span class="material-symbols-outlined text-sm">save</span> Save</button>
+    </div>
+  </div>
+</div>
+
 <!-- Rules List -->
 <div id="rules-container" class="bg-surface-container-lowest rounded-2xl shadow-[0_20px_40px_rgba(25,28,30,0.04)] overflow-hidden">
   <div class="p-6 border-b border-slate-100 flex items-center justify-between">
@@ -665,9 +719,91 @@ async function saveAfkSettings() {
   }
 }
 
+// ─── Business Hours + Throttle ──────────────────
+function istNowMinutes() {
+  const t = new Date().toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour12: false, hour: '2-digit', minute: '2-digit' });
+  const [h, m] = t.split(':').map(n => parseInt(n, 10));
+  return h * 60 + m;
+}
+function hhmmToMin(s) {
+  if (!s || s.indexOf(':') === -1) return -1;
+  const [h, m] = s.split(':').map(n => parseInt(n, 10));
+  if (isNaN(h) || isNaN(m)) return -1;
+  return h * 60 + m;
+}
+function renderBhStatus(enabled, start, end) {
+  const pill = document.getElementById('bh-status-pill');
+  if (!enabled) {
+    pill.className = 'text-xs font-bold px-3 py-2.5 rounded-xl bg-slate-100 text-slate-500 text-center';
+    pill.textContent = 'Always open (disabled)';
+    return;
+  }
+  const s = hhmmToMin(start), e = hhmmToMin(end), cur = istNowMinutes();
+  let open;
+  if (s < 0 || e < 0 || s === e) open = true;
+  else if (s < e) open = cur >= s && cur < e;
+  else open = cur >= s || cur < e;
+  if (open) {
+    pill.className = 'text-xs font-bold px-3 py-2.5 rounded-xl bg-green-100 text-green-700 text-center';
+    pill.textContent = '● Open now — keyword rules active';
+  } else {
+    pill.className = 'text-xs font-bold px-3 py-2.5 rounded-xl bg-amber-100 text-amber-700 text-center';
+    pill.textContent = '○ Closed now — out-of-office active';
+  }
+}
+async function loadBusinessHours() {
+  try {
+    const res = await fetch('/api/settings/hours');
+    const d = await res.json();
+    if (!d.success) return;
+    document.getElementById('bh-enabled').checked = !!d.enabled;
+    document.getElementById('bh-start').value = d.start || '09:00';
+    document.getElementById('bh-end').value = d.end || '18:00';
+    document.getElementById('bh-message').value = d.message || '';
+    document.getElementById('throttle-enabled').checked = !!d.throttle;
+    renderBhStatus(d.enabled, d.start, d.end);
+  } catch (e) { /* ignore */ }
+}
+async function saveBusinessHours() {
+  const btn = document.getElementById('bh-save-btn');
+  const fb = document.getElementById('bh-feedback');
+  const body = {
+    enabled: document.getElementById('bh-enabled').checked,
+    start: document.getElementById('bh-start').value || '09:00',
+    end: document.getElementById('bh-end').value || '18:00',
+    message: document.getElementById('bh-message').value.trim(),
+    throttle: document.getElementById('throttle-enabled').checked,
+  };
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/settings/hours/update', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    const d = await res.json();
+    fb.classList.remove('hidden');
+    if (d.success) {
+      fb.className = 'text-xs font-medium text-emerald-700';
+      fb.textContent = 'Saved';
+      renderBhStatus(body.enabled, body.start, body.end);
+    } else {
+      fb.className = 'text-xs font-medium text-error';
+      fb.textContent = d.error || 'Failed to save';
+    }
+  } catch (e) {
+    fb.classList.remove('hidden');
+    fb.className = 'text-xs font-medium text-error';
+    fb.textContent = 'Network error';
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => fb.classList.add('hidden'), 4000);
+  }
+}
+
 loadRules();
 loadAfkSettings();
 setInterval(loadAfkSettings, 10000);
+loadBusinessHours();
+setInterval(loadBusinessHours, 30000);
 checkStatus();
 setInterval(checkStatus, 10000);
 

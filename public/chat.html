@@ -289,6 +289,15 @@ function renderConversationsList() {
         const time = formatTime(cv.last_message.created_at);
         const dirIcon = cv.last_message.direction === 'out' ? '<span class="material-symbols-outlined text-xs text-gray-400 mr-0.5" style="font-variation-settings: \'FILL\' 1;">done_all</span>' : '';
 
+        const unread = cv.unread_count || 0;
+        const hasUnread = unread > 0 && !isActive;
+        const unreadBadge = hasUnread
+            ? `<span class="flex-shrink-0 ml-2 bg-green-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] px-1.5 flex items-center justify-center">${unread > 99 ? '99+' : unread}</span>`
+            : '';
+        const nameClass = hasUnread ? 'font-bold text-gray-900' : 'font-medium text-gray-900';
+        const previewClass = hasUnread ? 'text-gray-700 font-medium' : 'text-gray-500';
+        const timeClass = hasUnread ? 'text-green-600 font-semibold' : 'text-gray-400';
+
         const colors = ['bg-rose-500','bg-blue-500','bg-amber-500','bg-teal-500','bg-purple-500','bg-indigo-500'];
         const colorIdx = cv.contact.phone.split('').reduce((a,c) => a + c.charCodeAt(0), 0) % colors.length;
 
@@ -298,10 +307,13 @@ function renderConversationsList() {
             </div>
             <div class="flex-1 min-w-0">
                 <div class="flex justify-between items-baseline mb-0.5">
-                    <h3 class="font-medium text-gray-900 text-sm truncate">${escapeHtml(name)}</h3>
-                    <span class="text-[11px] text-gray-400 flex-shrink-0 ml-2">${time}</span>
+                    <h3 class="${nameClass} text-sm truncate">${escapeHtml(name)}</h3>
+                    <span class="text-[11px] ${timeClass} flex-shrink-0 ml-2">${time}</span>
                 </div>
-                <p class="text-xs text-gray-500 truncate flex items-center">${dirIcon}${escapeHtml(preview)}</p>
+                <div class="flex justify-between items-center">
+                    <p class="text-xs ${previewClass} truncate flex items-center">${dirIcon}${escapeHtml(preview)}</p>
+                    ${unreadBadge}
+                </div>
             </div>
         </div>`;
     }).join('');
