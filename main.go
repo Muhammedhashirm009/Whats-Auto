@@ -31,6 +31,7 @@ func main() {
 	// ---- Background services ----
 	go bot.StartSchedulerLoop()
 	bot.StartInternetMonitor()
+	go bot.StartDeviceMonitor()
 
 	// ---- Load auto-reply rules into memory ----
 	bot.LoadAutoReplyRules()
@@ -72,6 +73,10 @@ func main() {
 	mux.HandleFunc("/api/menu-items/create", auth.RequireAuthAPI(api.MenuItemCreateHandler))
 	mux.HandleFunc("/api/menu-items/update", auth.RequireAuthAPI(api.MenuItemUpdateHandler))
 	mux.HandleFunc("/api/menu-items/delete", auth.RequireAuthAPI(api.MenuItemDeleteHandler))
+
+	// AFK presence settings — Protected by session auth
+	mux.HandleFunc("/api/settings/afk", auth.RequireAuthAPI(api.AfkSettingsGetHandler))
+	mux.HandleFunc("/api/settings/afk/update", auth.RequireAuthAPI(api.AfkSettingsUpdateHandler))
 
 	// Contact & Chat endpoints — Protected by session auth
 	mux.HandleFunc("/api/contacts", auth.RequireAuthAPI(api.ContactsListHandler))

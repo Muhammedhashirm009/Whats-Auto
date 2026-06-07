@@ -207,14 +207,22 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 
 	for _, rule := range rules {
 		if matchRule(rule, msgLower) {
-			log.Printf("AutoReply: rule '%s' (type=%s) matched for sender %s", rule.Name, rule.RuleType, senderKey)
+			// AFK rules only fire when the monitored device is OFFLINE.
+			// If it's online (operator is available), skip this rule and
+			// keep checking the remaining rules.
+			if rule.AfkOnly && IsMonitoredDeviceOnline() {
+				log.Printf("AutoReply: AFK rule '%s' matched but device is online — skipping", rule.Name)
+				continue
+			}
+
+			log.Printf("AutoReply: rule '%s' (type=%s, afk=%v) matched for sender %s", rule.Name, rule.RuleType, rule.AfkOnly, senderKey)
 
 			if rule.RuleType == "menu" {
 				sendMenuReply(senderJID, rule)
 			} else {
 				sendSimpleReply(senderJID, rule)
 			}
-			return // First match wins
+			return // First eligible match wins
 		}
 	}
 }

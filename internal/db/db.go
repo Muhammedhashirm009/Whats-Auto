@@ -152,6 +152,10 @@ func createTables() {
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			INDEX idx_phone_time (phone, created_at)
 		);`,
+		`CREATE TABLE IF NOT EXISTS settings (
+			name VARCHAR(64) PRIMARY KEY,
+			value TEXT
+		);`,
 	}
 
 	for _, query := range queries {
@@ -163,6 +167,34 @@ func createTables() {
 
 	// Migrations for existing installs
 	LocalDB.Exec(`ALTER TABLE auto_replies ADD COLUMN rule_type VARCHAR(10) DEFAULT 'simple'`)
+	LocalDB.Exec(`ALTER TABLE auto_replies ADD COLUMN afk_only TINYINT(1) DEFAULT 0`)
+}
+
+// ─── Settings (key/value) ───────────────────────────────────
+
+// GetSetting returns the stored value for name, or fallback if it is missing.
+func GetSetting(name, fallback string) string {
+	if LocalDB == nil {
+		return fallback
+	}
+	var v sql.NullString
+	err := LocalDB.QueryRow(`SELECT value FROM settings WHERE name = ?`, name).Scan(&v)
+	if err != nil || !v.Valid {
+		return fallback
+	}
+	return v.String
+}
+
+// SetSetting upserts a setting value.
+func SetSetting(name, value string) error {
+	if LocalDB == nil {
+		return fmt.Errorf("database not ready")
+	}
+	_, err := LocalDB.Exec(
+		`INSERT INTO settings (name, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = ?`,
+		name, value, value,
+	)
+	return err
 }
 
 func LogMessageUsage(success bool) {
@@ -359,6 +391,7 @@ type AutoReply struct {
 	MediaFilename string `json:"media_filename"`
 	MatchMode     string `json:"match_mode"`
 	RuleType      string `json:"rule_type"`
+	AfkOnly       bool   `json:"afk_only"`
 	IsActive      bool   `json:"is_active"`
 	CreatedAt     string `json:"created_at"`
 }
@@ -373,7 +406,7 @@ type AutoReplyItem struct {
 	MediaFilename string `json:"media_filename"`
 }
 
-func AddAutoReply(name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType string) (int64, error) {
+func AddAutoReply(name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType string, afkOnly bool) (int64, error) {
 	if matchMode == "" {
 		matchMode = "all"
 	}
@@ -381,8 +414,8 @@ func AddAutoReply(name, keywords, replyText, mediaURL, mediaFilename, matchMode,
 		ruleType = "simple"
 	}
 	result, err := LocalDB.Exec(
-		`INSERT INTO auto_replies (name, keywords, reply_text, media_url, media_filename, match_mode, rule_type) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType,
+		`INSERT INTO auto_replies (name, keywords, reply_text, media_url, media_filename, match_mode, rule_type, afk_only) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType, afkOnly,
 	)
 	if err != nil {
 		return 0, err
@@ -391,7 +424,7 @@ func AddAutoReply(name, keywords, replyText, mediaURL, mediaFilename, matchMode,
 }
 
 func ListAutoReplies() ([]AutoReply, error) {
-	rows, err := LocalDB.Query(`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), is_active, created_at FROM auto_replies ORDER BY id ASC`)
+	rows, err := LocalDB.Query(`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), IFNULL(afk_only,0), is_active, created_at FROM auto_replies ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +434,7 @@ func ListAutoReplies() ([]AutoReply, error) {
 	for rows.Next() {
 		var r AutoReply
 		var createdStr string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.IsActive, &createdStr); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.AfkOnly, &r.IsActive, &createdStr); err != nil {
 			continue
 		}
 		r.CreatedAt = createdStr
@@ -414,8 +447,8 @@ func GetAutoReplyByID(id int) (*AutoReply, error) {
 	var r AutoReply
 	var createdStr string
 	err := LocalDB.QueryRow(
-		`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), is_active, created_at FROM auto_replies WHERE id = ?`, id,
-	).Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.IsActive, &createdStr)
+		`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), IFNULL(afk_only,0), is_active, created_at FROM auto_replies WHERE id = ?`, id,
+	).Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.AfkOnly, &r.IsActive, &createdStr)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +457,7 @@ func GetAutoReplyByID(id int) (*AutoReply, error) {
 }
 
 func GetActiveAutoReplies() ([]AutoReply, error) {
-	rows, err := LocalDB.Query(`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), is_active, created_at FROM auto_replies WHERE is_active = 1 ORDER BY id ASC`)
+	rows, err := LocalDB.Query(`SELECT id, name, keywords, IFNULL(reply_text,''), IFNULL(media_url,''), IFNULL(media_filename,''), match_mode, IFNULL(rule_type,'simple'), IFNULL(afk_only,0), is_active, created_at FROM auto_replies WHERE is_active = 1 ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -434,7 +467,7 @@ func GetActiveAutoReplies() ([]AutoReply, error) {
 	for rows.Next() {
 		var r AutoReply
 		var createdStr string
-		if err := rows.Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.IsActive, &createdStr); err != nil {
+		if err := rows.Scan(&r.ID, &r.Name, &r.Keywords, &r.ReplyText, &r.MediaURL, &r.MediaFilename, &r.MatchMode, &r.RuleType, &r.AfkOnly, &r.IsActive, &createdStr); err != nil {
 			continue
 		}
 		r.CreatedAt = createdStr
@@ -443,13 +476,13 @@ func GetActiveAutoReplies() ([]AutoReply, error) {
 	return rules, nil
 }
 
-func UpdateAutoReply(id int, name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType string, isActive bool) error {
+func UpdateAutoReply(id int, name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType string, afkOnly, isActive bool) error {
 	if ruleType == "" {
 		ruleType = "simple"
 	}
 	_, err := LocalDB.Exec(
-		`UPDATE auto_replies SET name=?, keywords=?, reply_text=?, media_url=?, media_filename=?, match_mode=?, rule_type=?, is_active=? WHERE id=?`,
-		name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType, isActive, id,
+		`UPDATE auto_replies SET name=?, keywords=?, reply_text=?, media_url=?, media_filename=?, match_mode=?, rule_type=?, afk_only=?, is_active=? WHERE id=?`,
+		name, keywords, replyText, mediaURL, mediaFilename, matchMode, ruleType, afkOnly, isActive, id,
 	)
 	return err
 }
