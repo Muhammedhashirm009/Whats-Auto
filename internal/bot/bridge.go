@@ -114,13 +114,22 @@ func handleSendDocument(p SendDocumentPayload) {
 		return
 	}
 
-	// Save temporarily
-	tmpFile := filepath.Join(os.TempDir(), p.Filename)
-	err = os.WriteFile(tmpFile, data, 0644)
+	// Save to a uniquely-named temp file, preserving only a sanitized
+	// extension to avoid path traversal / collisions from remote filenames.
+	ext := filepath.Ext(filepath.Base(p.Filename))
+	tmp, err := os.CreateTemp("", "wb_bridge_*"+ext)
 	if err != nil {
-		log.Printf("Bridge Error: Failed to save temp file: %v", err)
+		log.Printf("Bridge Error: Failed to create temp file: %v", err)
 		return
 	}
+	tmpFile := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpFile)
+		log.Printf("Bridge Error: Failed to write temp file: %v", err)
+		return
+	}
+	tmp.Close()
 	defer os.Remove(tmpFile)
 
 	err = SendMediaMessage(p.Phone, tmpFile, p.Caption)

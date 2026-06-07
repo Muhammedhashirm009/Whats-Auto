@@ -3,9 +3,9 @@ package bot
 import (
 	"context"
 	"fmt"
-	"whatsbridge/internal/db"
 	"strings"
 	"time"
+	"whatsbridge/internal/db"
 
 	waProto "go.mau.fi/whatsmeow/binary/proto"
 	"go.mau.fi/whatsmeow/types"
@@ -20,7 +20,7 @@ func StartSchedulerLoop() {
 			continue
 		}
 
-		now := time.Now().UTC().Format(time.RFC3339)
+		now := db.NowDBTime()
 		msgsToSend, err := db.GetPendingMessages(now)
 		if err != nil {
 			fmt.Printf("Scheduler error: %v\n", err)
@@ -41,9 +41,11 @@ func StartSchedulerLoop() {
 			if err != nil {
 				db.UpdateScheduledMessageStatus(pending.ID, "failed")
 				db.LogMessageUsage(false)
+				db.SaveMessage(phone, "out", pending.Message, "", "failed")
 			} else {
 				db.UpdateScheduledMessageStatus(pending.ID, "sent")
 				db.LogMessageUsage(true)
+				db.SaveMessage(phone, "out", pending.Message, "", "sent")
 			}
 		}
 	}

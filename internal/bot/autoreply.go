@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"whatsbridge/internal/db"
 
@@ -149,8 +151,15 @@ func ProcessIncomingMessage(senderJID types.JID, messageText string) {
 		}
 	}
 
-	// Don't reply to group messages (groups use @g.us server)
-	if senderJID.Server == types.GroupServer {
+	// Defense in depth: only ever reply inside a personal 1:1 chat. The
+	// primary group/broadcast/newsletter filtering happens in EventHandler
+	// (where IsGroup is available), but guard here too in case this function
+	// is ever called from another path. Note: for a group message the sender
+	// is the participant's personal JID, so we must check the chat server.
+	switch senderJID.Server {
+	case types.DefaultUserServer, types.HiddenUserServer:
+		// ok — direct chat
+	default:
 		return
 	}
 
@@ -216,19 +225,60 @@ func matchRule(rule cachedRule, msgLower string) bool {
 	switch rule.MatchMode {
 	case "any":
 		for _, kw := range rule.keywordsLower {
-			if strings.Contains(msgLower, kw) {
+			if containsWholeWord(msgLower, kw) {
 				return true
 			}
 		}
 		return false
 	default: // "all"
 		for _, kw := range rule.keywordsLower {
-			if !strings.Contains(msgLower, kw) {
+			if !containsWholeWord(msgLower, kw) {
 				return false
 			}
 		}
 		return len(rule.keywordsLower) > 0
 	}
+}
+
+// containsWholeWord reports whether needle appears in haystack as a whole
+// word or phrase, i.e. not embedded inside a larger word. This prevents a
+// keyword like "hi" from matching "this", "high" or "shipping". The needle
+// may itself be a multi-word phrase (e.g. "good morning"); only the outer
+// boundaries are checked. Both arguments are expected to be lowercased.
+func containsWholeWord(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(haystack[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(needle)
+
+		// The rune immediately before the match must not be a word char.
+		beforeOK := true
+		if start > 0 {
+			r, _ := utf8.DecodeLastRuneInString(haystack[:start])
+			beforeOK = !isWordRune(r)
+		}
+		// The rune immediately after the match must not be a word char.
+		afterOK := true
+		if end < len(haystack) {
+			r, _ := utf8.DecodeRuneInString(haystack[end:])
+			afterOK = !isWordRune(r)
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
+	}
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 // ─── Menu reply: sends formatted menu + creates session ─────
@@ -372,10 +422,20 @@ func sendMediaFromURL(recipientJID types.JID, mediaURL, mediaFilename, caption s
 		filename = "attachment"
 	}
 
-	tmpFile := filepath.Join(os.TempDir(), "autoreply_"+filename)
-	if err := os.WriteFile(tmpFile, data, 0644); err != nil {
+	// Write to a uniquely-named temp file, preserving only a sanitized
+	// extension to avoid path traversal / collisions.
+	ext := filepath.Ext(filepath.Base(filename))
+	tmp, err := os.CreateTemp("", "wb_autoreply_*"+ext)
+	if err != nil {
+		return fmt.Errorf("failed to create temp file: %v", err)
+	}
+	tmpFile := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpFile)
 		return fmt.Errorf("failed to save temp file: %v", err)
 	}
+	tmp.Close()
 	defer os.Remove(tmpFile)
 
 	// Build the media message using SendMediaMessage's logic but send via JID

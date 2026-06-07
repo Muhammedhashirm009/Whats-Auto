@@ -6,10 +6,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"whatsbridge/internal/db"
 	"strings"
 	"sync"
 	"time"
+
+	"whatsbridge/internal/db"
 
 	"github.com/h2non/filetype"
 	_ "github.com/lib/pq"
@@ -32,6 +33,22 @@ var container *sqlstore.Container
 func EventHandler(evt interface{}) {
 	switch v := evt.(type) {
 	case *events.Message:
+		// Ignore messages we sent ourselves (prevents reply loops).
+		if v.Info.IsFromMe {
+			return
+		}
+
+		// Only auto-reply to personal 1:1 chats.
+		//
+		// In a group, whatsmeow sets v.Info.Sender to the individual
+		// participant's personal JID while v.Info.Chat is the group JID
+		// (@g.us). Relying on the sender alone would make the bot DM anyone
+		// who posts a keyword in a group. Filter on the CHAT instead, which
+		// is the actual conversation the message belongs to.
+		if !isPersonalChat(v.Info.Chat, v.Info.IsGroup) {
+			return
+		}
+
 		// Extract message text from various message types
 		msgText := ""
 		if v.Message.GetConversation() != "" {
@@ -48,9 +65,29 @@ func EventHandler(evt interface{}) {
 
 		if msgText != "" {
 			fmt.Printf("Received a message from %s: %s\n", v.Info.Sender.User, msgText)
-			// Process auto-reply in background
-			go ProcessIncomingMessage(v.Info.Sender, msgText)
+			// Persist the incoming message so it shows in the chat UI.
+			db.SaveMessage(v.Info.Chat.User, "in", msgText, "", "received")
+			// Reply within the same chat. For a personal DM the chat JID is
+			// the recipient, which is exactly who we want to respond to.
+			go ProcessIncomingMessage(v.Info.Chat, msgText)
 		}
+	}
+}
+
+// isPersonalChat reports whether a message belongs to a direct, one-on-one
+// conversation (as opposed to a group, broadcast/status, or newsletter).
+func isPersonalChat(chat types.JID, isGroup bool) bool {
+	if isGroup {
+		return false
+	}
+	switch chat.Server {
+	case types.DefaultUserServer, types.HiddenUserServer:
+		// s.whatsapp.net (phone-number JID) or lid (hidden-user JID) — both
+		// represent a single contact in a direct chat.
+		return true
+	default:
+		// g.us (group), broadcast (status/broadcast lists), newsletter, etc.
+		return false
 	}
 }
 
@@ -219,7 +256,16 @@ func SendTextMessage(to string, message string) error {
 		Conversation: proto.String(message),
 	})
 	go db.LogMessageUsage(err == nil)
+	db.SaveMessage(phone, "out", message, "", sendStatus(err))
 	return err
+}
+
+// sendStatus maps a send error to a stored message status.
+func sendStatus(err error) string {
+	if err != nil {
+		return "failed"
+	}
+	return "sent"
 }
 
 // SendTextMessageToJID sends a text message directly using a full JID (preserves @lid or @s.whatsapp.net).
@@ -235,6 +281,7 @@ func SendTextMessageToJID(jid types.JID, message string) error {
 		Conversation: proto.String(message),
 	})
 	go db.LogMessageUsage(err == nil)
+	db.SaveMessage(jid.User, "out", message, "", sendStatus(err))
 	return err
 }
 
@@ -333,7 +380,34 @@ func SendMediaMessageToJID(jid types.JID, msg *waProto.Message) error {
 
 	_, err := GlobalClient.SendMessage(ctx, jid, msg)
 	go db.LogMessageUsage(err == nil)
+	db.SaveMessage(jid.User, "out", mediaCaption(msg), "", sendStatus(err))
 	return err
+}
+
+// mediaCaption extracts a human-readable caption/label from a media message
+// for storage in chat history.
+func mediaCaption(msg *waProto.Message) string {
+	switch {
+	case msg.GetImageMessage() != nil:
+		if c := msg.GetImageMessage().GetCaption(); c != "" {
+			return c
+		}
+		return "[image]"
+	case msg.GetVideoMessage() != nil:
+		if c := msg.GetVideoMessage().GetCaption(); c != "" {
+			return c
+		}
+		return "[video]"
+	case msg.GetDocumentMessage() != nil:
+		if c := msg.GetDocumentMessage().GetCaption(); c != "" {
+			return c
+		}
+		return "[document]"
+	case msg.GetAudioMessage() != nil:
+		return "[audio]"
+	default:
+		return "[media]"
+	}
 }
 
 // SendMediaMessageFromFile builds a media message from a file and sends via JID.
