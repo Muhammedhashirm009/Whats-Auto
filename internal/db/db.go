@@ -14,6 +14,35 @@ import (
 
 var LocalDB *sql.DB
 
+// ─── Application timezone (India Standard Time, UTC+05:30) ───
+
+// IST is the timezone the whole application operates in. All stored
+// timestamps and scheduling comparisons use this zone so behaviour is
+// consistent regardless of the host/MySQL server timezone.
+var IST = loadIST()
+
+func loadIST() *time.Location {
+	loc, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		// Fallback for environments without the tz database installed.
+		log.Printf("timezone: could not load Asia/Kolkata (%v), using fixed +05:30", err)
+		return time.FixedZone("IST", 5*3600+30*60)
+	}
+	return loc
+}
+
+// dbTimeFormat matches MySQL's DATETIME literal format.
+const dbTimeFormat = "2006-01-02 15:04:05"
+
+// NowIST returns the current time in India Standard Time.
+func NowIST() time.Time { return time.Now().In(IST) }
+
+// NowDBTime returns the current IST time formatted for a MySQL DATETIME column.
+func NowDBTime() string { return NowIST().Format(dbTimeFormat) }
+
+// ToDBTime converts any time to an IST-formatted MySQL DATETIME literal.
+func ToDBTime(t time.Time) string { return t.In(IST).Format(dbTimeFormat) }
+
 func InitDB(dsn string) {
 	var err error
 	LocalDB, err = sql.Open("mysql", dsn)
@@ -141,7 +170,7 @@ func LogMessageUsage(success bool) {
 		return
 	}
 
-	today := time.Now().Format("2006-01-02")
+	today := NowIST().Format("2006-01-02")
 
 	// Ensure row exists for today
 	_, _ = LocalDB.Exec(`INSERT IGNORE INTO usage_logs (date) VALUES (?)`, today)
@@ -505,10 +534,11 @@ type Contact struct {
 
 // SaveContact creates or updates a contact. Upserts on phone.
 func SaveContact(phone, name, labels string) error {
+	now := NowDBTime()
 	_, err := LocalDB.Exec(
-		`INSERT INTO contacts (phone, name, labels) VALUES (?, ?, ?)
-		 ON DUPLICATE KEY UPDATE name = IF(? = '', name, ?), labels = IF(? = '', labels, ?), last_message_at = NOW()`,
-		phone, name, labels, name, name, labels, labels,
+		`INSERT INTO contacts (phone, name, labels, last_message_at, created_at) VALUES (?, ?, ?, ?, ?)
+		 ON DUPLICATE KEY UPDATE name = IF(? = '', name, ?), labels = IF(? = '', labels, ?), last_message_at = ?`,
+		phone, name, labels, now, now, name, name, labels, labels, now,
 	)
 	return err
 }
@@ -518,9 +548,10 @@ func TouchContact(phone string) {
 	if LocalDB == nil {
 		return
 	}
+	now := NowDBTime()
 	LocalDB.Exec(
-		`INSERT INTO contacts (phone) VALUES (?) ON DUPLICATE KEY UPDATE last_message_at = NOW()`,
-		phone,
+		`INSERT INTO contacts (phone, last_message_at, created_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE last_message_at = ?`,
+		phone, now, now, now,
 	)
 }
 
@@ -608,8 +639,8 @@ func SaveMessage(phone, direction, body, mediaURL, status string) {
 	}
 	go func() {
 		_, err := LocalDB.Exec(
-			`INSERT INTO messages (phone, direction, body, media_url, status) VALUES (?, ?, ?, ?, ?)`,
-			phone, direction, body, mediaURL, status,
+			`INSERT INTO messages (phone, direction, body, media_url, status, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			phone, direction, body, mediaURL, status, NowDBTime(),
 		)
 		if err != nil {
 			log.Printf("SaveMessage error: %v", err)
@@ -617,6 +648,21 @@ func SaveMessage(phone, direction, body, mediaURL, status string) {
 		// Also touch the contact
 		TouchContact(phone)
 	}()
+}
+
+// MarkMessagesRead marks all unread incoming messages from a phone as read.
+// Called when a conversation is opened in the dashboard.
+func MarkMessagesRead(phone string) {
+	if LocalDB == nil {
+		return
+	}
+	_, err := LocalDB.Exec(
+		`UPDATE messages SET status = 'read' WHERE phone = ? AND direction = 'in' AND status = 'received'`,
+		phone,
+	)
+	if err != nil {
+		log.Printf("MarkMessagesRead error: %v", err)
+	}
 }
 
 // GetMessages returns messages for a phone, newest last, with limit.
@@ -661,7 +707,8 @@ type Conversation struct {
 func GetRecentConversations() ([]Conversation, error) {
 	rows, err := LocalDB.Query(
 		`SELECT c.id, c.phone, IFNULL(c.name,''), IFNULL(c.labels,''), c.last_message_at, c.created_at,
-		        m.id, m.direction, m.body, m.status, m.created_at
+		        m.id, m.direction, m.body, m.status, m.created_at,
+		        (SELECT COUNT(*) FROM messages u WHERE u.phone = c.phone AND u.direction = 'in' AND u.status = 'received') AS unread_count
 		 FROM contacts c
 		 INNER JOIN messages m ON m.id = (
 		     SELECT MAX(id) FROM messages WHERE phone = c.phone
@@ -680,7 +727,7 @@ func GetRecentConversations() ([]Conversation, error) {
 			&cv.Contact.ID, &cv.Contact.Phone, &cv.Contact.Name, &cv.Contact.Labels,
 			&cv.Contact.LastMessageAt, &cv.Contact.CreatedAt,
 			&cv.LastMessage.ID, &cv.LastMessage.Direction, &cv.LastMessage.Body,
-			&cv.LastMessage.Status, &cv.LastMessage.CreatedAt,
+			&cv.LastMessage.Status, &cv.LastMessage.CreatedAt, &cv.UnreadCount,
 		); err != nil {
 			continue
 		}

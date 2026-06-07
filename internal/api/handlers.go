@@ -7,13 +7,31 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"whatsbridge/internal/auth"
 	"whatsbridge/internal/bot"
 	"whatsbridge/internal/db"
-	"time"
 )
+
+// saveTempUpload writes uploaded bytes to a uniquely-named temp file in the
+// OS temp dir, preserving only a sanitized extension. Using os.CreateTemp
+// avoids path-traversal and collisions from attacker-controlled filenames.
+func saveTempUpload(data []byte, originalName string) (string, error) {
+	ext := filepath.Ext(filepath.Base(originalName))
+	f, err := os.CreateTemp("", "wb_upload_*"+ext)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
 
 func StatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -48,12 +66,22 @@ func SendHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := r.ParseMultipartForm(50 << 20)
 	var to, message string
 	var fileBytes []byte
 	var fileName string
 
-	if err == nil {
+	// Decide how to parse based on the Content-Type header rather than
+	// relying on ParseMultipartForm failing for JSON bodies.
+	contentType := r.Header.Get("Content-Type")
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		if err := r.ParseMultipartForm(50 << 20); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]interface{}{
+				"success": false,
+				"error":   "Invalid multipart form data",
+			})
+			return
+		}
 		to = r.FormValue("to")
 		message = r.FormValue("message")
 
@@ -93,8 +121,7 @@ func SendHandler(w http.ResponseWriter, r *http.Request) {
 
 	var sendErr error
 	if len(fileBytes) > 0 {
-		tmpFile := fmt.Sprintf("temp_%s", fileName)
-		err = os.WriteFile(tmpFile, fileBytes, 0644)
+		tmpFile, err := saveTempUpload(fileBytes, fileName)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Internal error saving file"})
@@ -163,7 +190,9 @@ func ScheduleHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = db.AddScheduledMessage(req.To, req.Message, t.UTC().Format(time.RFC3339))
+	// Store as an IST-normalised MySQL DATETIME literal so the scheduler's
+	// comparison (also IST) is consistent regardless of server timezone.
+	err = db.AddScheduledMessage(req.To, req.Message, db.ToDBTime(t))
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": "Database error"})
@@ -195,16 +224,28 @@ func BulkSendHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	go func() {
-		for _, m := range req.Messages {
+		total := len(req.Messages)
+		sent := 0
+		for i, m := range req.Messages {
 			if bot.GlobalClient == nil || !bot.GlobalClient.IsConnected() || !bot.GlobalClient.IsLoggedIn() {
-				break
+				log.Printf("[BulkSend] aborted: bot disconnected after %d/%d messages (%d not sent)", i, total, total-i)
+				return
 			}
-			bot.SendTextMessage(m.To, m.Message)
+			if m.To == "" || m.Message == "" {
+				log.Printf("[BulkSend] skipping message %d/%d: missing recipient or body", i+1, total)
+				continue
+			}
+			if err := bot.SendTextMessage(m.To, m.Message); err != nil {
+				log.Printf("[BulkSend] failed to send to %s (%d/%d): %v", m.To, i+1, total, err)
+			} else {
+				sent++
+			}
 
-			if req.IntervalMs > 0 {
+			if req.IntervalMs > 0 && i < total-1 {
 				time.Sleep(time.Duration(req.IntervalMs) * time.Millisecond)
 			}
 		}
+		log.Printf("[BulkSend] finished: %d/%d messages sent", sent, total)
 	}()
 
 	json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "message": fmt.Sprintf("Started dispatching %d messages", len(req.Messages))})
@@ -839,6 +880,9 @@ func ChatHistoryHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"success": false, "error": err.Error()})
 		return
 	}
+
+	// Opening the conversation clears its unread count.
+	db.MarkMessagesRead(phone)
 
 	if messages == nil {
 		messages = []db.Message{}

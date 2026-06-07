@@ -28,5 +28,6 @@ COPY --from=builder /app/public ./public
 EXPOSE 8000
 
 ENV PORT=8000
+ENV TZ=Asia/Kolkata
 
 CMD ["./whatsbridge"]
